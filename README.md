@@ -97,5 +97,14 @@
   5. **二次探底 (Secondary Retest) 操盤劇本**：60% 高現金防禦配置與右側反轉驗證條件。
 - **輸出**：支援 10 大板塊群組一鍵切換過濾、四級微結構堆疊圖、資金瀑布圖與即時排列表格之深色機構級互動式 ECharts HTML 看盤軟體（通過 `node --check` 驗證）。
 
+### 11. [`skills/quant-statement-analysis`](skills/quant-statement-analysis/)
+- **名稱**：台灣股市券商對帳單購買區間個人 vs 全市場價量分布圖 (Volume Profile, VP) 專屬終端
+- **標的**：任意台灣證券商成交對帳單 CSV（如 `00400A`、`00685L`、`00631L`、`0052`、`2330` 等個股或 ETF）
+- **核心技術**：
+  1. **微結構雙向映射 (Dual-Axis VP)**：串接 TWSE MIS 即時 API 與同期全市場日 K 線量價，背景寬柱展示全市場總吞吐量與市場 POC 控制點（萬張），前景亮柱展示個人建倉張數與個人 POC 控制點。
+  2. **資產總覽與即時市值 (Total Current Market Value)**：即時連線證交所最新現價，精算總持倉目前市值、損益兩平價、現價與均價差距幅度 (Bias % 乖離率與回本所需漲幅)。
+  3. **個人 vs 全市場分箱數據表**：各價階（0.25元分箱）個人建倉張數、金額、全市場成交量、市場佔比與個人市場參與率 (%)。
+- **輸出**：深色機構級雙軸沉浸式 ECharts HTML 終端報告（通過 `node --check` 語法驗證）。
+
 ---
 *Created by [delezue](https://github.com/delezue)*
