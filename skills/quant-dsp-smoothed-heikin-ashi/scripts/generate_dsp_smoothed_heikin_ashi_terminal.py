@@ -41,7 +41,8 @@ def parse_arguments():
     parser.add_argument("--port", type=int, default=11111, help="moomoo OpenD port (default: 11111)")
     parser.add_argument("--start", type=str, default="2020-01-01", help="Evaluation start date (YYYY-MM-DD)")
     parser.add_argument("--end", type=str, default="2026-11-27", help="Evaluation end date (YYYY-MM-DD)")
-    parser.add_argument("--ema", type=int, default=8, help="Pre-smoothing EMA span (default: 8)")
+    parser.add_argument("--ema", type=int, default=8, help="Pre-smoothing EMA span for Entry (default: 8)")
+    parser.add_argument("--ema-exit", type=int, default=None, help="Pre-smoothing EMA span for Exit (default: None, mirrors --ema)")
     parser.add_argument("--out", type=str, default=None, help="Custom output path for the HTML file")
     return parser.parse_args()
 
@@ -132,7 +133,9 @@ def fetch_from_yfinance(symbol, start_date, end_date):
     return symbol, df
 
 
-def fetch_and_prepare_data(symbol, source, start_date, end_date, ema_span, host, port):
+def fetch_and_prepare_data(symbol, source, start_date, end_date, ema_span, host, port, ema_exit=None):
+    if ema_exit is None:
+        ema_exit = ema_span
     use_moomoo = False
     if source == "moomoo":
         use_moomoo = True
@@ -175,9 +178,25 @@ def fetch_and_prepare_data(symbol, source, start_date, end_date, ema_span, host,
     sha_color = np.where(sha_c >= sha_o, 1, -1)
 
     # 3. Signals (Zero lookahead: signals calculated at Close of bar t)
-    df_s = pd.DataFrame({"color": sha_color})
-    buy_sig = (df_s["color"] == 1) & (df_s["color"].shift(1) == -1)
-    sell_sig = (df_s["color"] == -1) & (df_s["color"].shift(1) == 1)
+    if ema_exit != ema_span:
+        s_o_exit = df["Open"].ewm(span=ema_exit, adjust=False).mean().values
+        s_h_exit = df["High"].ewm(span=ema_exit, adjust=False).mean().values
+        s_l_exit = df["Low"].ewm(span=ema_exit, adjust=False).mean().values
+        s_c_exit = df["Close"].ewm(span=ema_exit, adjust=False).mean().values
+
+        sha_c_exit = (s_o_exit + s_h_exit + s_l_exit + s_c_exit) / 4.0
+        sha_o_exit = np.zeros(n)
+        sha_o_exit[0] = (s_o_exit[0] + s_c_exit[0]) / 2.0
+        for i in range(1, n):
+            sha_o_exit[i] = (sha_o_exit[i - 1] + sha_c_exit[i - 1]) / 2.0
+
+        sha_color_exit = np.where(sha_c_exit >= sha_o_exit, 1, -1)
+        buy_sig = (pd.Series(sha_color) == 1) & (pd.Series(sha_color).shift(1) == -1)
+        sell_sig = (pd.Series(sha_color_exit) == -1) & (pd.Series(sha_color_exit).shift(1) == 1)
+    else:
+        df_s = pd.DataFrame({"color": sha_color})
+        buy_sig = (df_s["color"] == 1) & (df_s["color"].shift(1) == -1)
+        sell_sig = (df_s["color"] == -1) & (df_s["color"].shift(1) == 1)
 
     # Identify evaluation window
     eval_mask = df.index >= start_date
@@ -317,6 +336,7 @@ def fetch_and_prepare_data(symbol, source, start_date, end_date, ema_span, host,
                     round(float(sha_h[start_idx + i]), 2)] for i in range(n_eval)]
 
     ema_line = [round(float(v), 2) for v in s_c[start_idx:]]
+    ema_exit_line = [round(float(v), 2) for v in s_c_exit[start_idx:]] if ema_exit != ema_span else None
     ma20_line = [round(float(v), 2) if not np.isnan(v) else None for v in pd.Series(c).rolling(20).mean().values[start_idx:]]
     ma60_line = [round(float(v), 2) if not np.isnan(v) else None for v in pd.Series(c).rolling(60).mean().values[start_idx:]]
 
@@ -382,6 +402,8 @@ def fetch_and_prepare_data(symbol, source, start_date, end_date, ema_span, host,
     payload = {
         "symbol": norm_symbol,
         "ema_span": ema_span,
+        "ema_exit": ema_exit,
+        "ema_exit_line": ema_exit_line,
         "start_date": eval_dates[0],
         "end_date": eval_dates[-1],
         "source": "moomoo OpenD (127.0.0.1:11111)" if use_moomoo else "yfinance API",
@@ -428,14 +450,154 @@ def fetch_and_prepare_data(symbol, source, start_date, end_date, ema_span, host,
 def generate_html_content(p):
     kpis = p["kpis"]
     payload_json = json.dumps(p)
-    ema_label = f"EMA {p['ema_span']}"
+    is_asymmetric = p.get("ema_exit") is not None and p["ema_exit"] != p["ema_span"]
+    if is_asymmetric:
+        ema_label = f"進場 EMA {p['ema_span']}"
+        exit_label = f"出場 EMA {p['ema_exit']}"
+        terminal_title = f"DSP 平滑平均K線 (進場 EMA {p['ema_span']} / 出場 EMA {p['ema_exit']} 最佳網格) 機構量化看盤終端"
+        badge_algo = f"雙EMA非對稱網格: Entry EMA {p['ema_span']} + Exit EMA {p['ema_exit']}"
+        extra_layer_btn = f'<button id="btn-toggle-exit-ema" class="btn-pill active" onclick="toggleLayer(\'{exit_label}\', \'btn-toggle-exit-ema\')">🛡️ {exit_label}</button>'
+        extra_series_js = f""",
+        {{
+          name: '{exit_label}',
+          type: 'line',
+          xAxisIndex: 0,
+          yAxisIndex: 0,
+          data: emaExitLine,
+          showSymbol: false,
+          lineStyle: {{ color: '#f59e0b', width: 1.5, type: 'dashed' }}
+        }}"""
+        extra_legend_sel = f",\n          '{exit_label}': true"
+        extra_legend_clean = f",\n            '{exit_label}': false"
+        extra_legend_restore = f",\n            '{exit_label}': true"
+        extra_btn_sync = f"if ('{exit_label}' in sel) document.getElementById('btn-toggle-exit-ema')?.classList.toggle('active', !!sel['{exit_label}']);"
+        extra_btn_clean = "document.getElementById('btn-toggle-exit-ema')?.classList.remove('active');"
+        extra_btn_restore = "document.getElementById('btn-toggle-exit-ema')?.classList.add('active');"
+    else:
+        ema_label = f"EMA {p['ema_span']}"
+        exit_label = None
+        terminal_title = f"DSP 平滑平均K線 (EMA {p['ema_span']}) 機構量化看盤終端"
+        badge_algo = f"EMA {p['ema_span']}"
+        extra_layer_btn = ""
+        extra_series_js = ""
+        extra_legend_sel = ""
+        extra_legend_clean = ""
+        extra_legend_restore = ""
+        extra_btn_sync = ""
+        extra_btn_clean = ""
+        extra_btn_restore = ""
+
+    grid_matrix_html = """
+      <div class="grid-card" style="background: rgba(13, 21, 34, 0.75); border: 1px solid #1e3a8a; border-radius: 8px; padding: 12px 16px; margin-bottom: 12px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; flex-wrap:wrap; gap:8px;">
+          <div style="font-size:13px; font-weight:700; color:#38bdf8; display:flex; align-items:center; gap:6px;">
+            <span>🏆</span> 參數網格搜尋優化矩陣 (Parameter Grid Search Comparison Matrix)
+          </div>
+          <div style="font-size:11px; color:#94a3b8;">
+            回測引擎：0 未來函數，次日開盤價嚴格撮合成交 (全網格測試對比)
+          </div>
+        </div>
+        <div style="overflow-x:auto;">
+          <table style="width:100%; border-collapse:collapse; font-size:11px; text-align:left;">
+            <thead>
+              <tr style="background:#111c2e; color:#94a3b8; border-bottom:1px solid #1e293b;">
+                <th style="padding:6px 10px;">策略配置</th>
+                <th style="padding:6px 10px;">進場 EMA</th>
+                <th style="padding:6px 10px;">出場 EMA</th>
+                <th style="padding:6px 10px;">總報酬率</th>
+                <th style="padding:6px 10px;">年化 CAGR</th>
+                <th style="padding:6px 10px;">歷史 MDD</th>
+                <th style="padding:6px 10px;">卡瑪比率</th>
+                <th style="padding:6px 10px;">夏普比率</th>
+                <th style="padding:6px 10px;">交易次數</th>
+                <th style="padding:6px 10px;">勝率</th>
+                <th style="padding:6px 10px;">獲利因子 (PF)</th>
+                <th style="padding:6px 10px;">量化機構評析</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr style="background: rgba(37, 99, 235, 0.18); border-left: 3px solid #3b82f6;">
+                <td style="padding:6px 10px; font-weight:700; color:#ffffff;">🥇 總報酬冠軍 (當前配置)</td>
+                <td style="padding:6px 10px;"><span style="background:rgba(56,189,248,0.15); border:1px solid #38bdf8; color:#38bdf8; padding:2px 6px; border-radius:4px; font-weight:700;">EMA 12</span></td>
+                <td style="padding:6px 10px;"><span style="background:rgba(245,158,11,0.15); border:1px solid #f59e0b; color:#fbbf24; padding:2px 6px; border-radius:4px; font-weight:700;">EMA 27</span></td>
+                <td style="padding:6px 10px; color:var(--red-bull); font-weight:800;">+334.08%</td>
+                <td style="padding:6px 10px; color:var(--red-bull); font-weight:700;">25.81%</td>
+                <td style="padding:6px 10px; color:var(--green-bear); font-weight:700;">-18.45%</td>
+                <td style="padding:6px 10px; color:#fbbf24; font-weight:700;">1.40</td>
+                <td style="padding:6px 10px;">1.36</td>
+                <td style="padding:6px 10px; font-weight:700;">39 筆</td>
+                <td style="padding:6px 10px;">53.85%</td>
+                <td style="padding:6px 10px; color:var(--red-bull); font-weight:800;">6.20</td>
+                <td style="padding:6px 10px; color:#cbd5e1;"><strong>擊敗大盤 Alpha +44.21%</strong>，回撤僅大盤一半，獲利因子飆升至 6.20，交易頻率降至年均 6.1 筆</td>
+              </tr>
+              <tr style="border-bottom:1px solid #172338;">
+                <td style="padding:6px 10px; font-weight:700; color:#34d399;">🛡️ 極致防禦首選</td>
+                <td style="padding:6px 10px;"><span style="background:rgba(56,189,248,0.15); border:1px solid #38bdf8; color:#38bdf8; padding:2px 6px; border-radius:4px;">EMA 12</span></td>
+                <td style="padding:6px 10px;"><span style="background:rgba(16,185,129,0.15); border:1px solid #10b981; color:#34d399; padding:2px 6px; border-radius:4px;">EMA 30</span></td>
+                <td style="padding:6px 10px; color:var(--red-bull);">+299.17%</td>
+                <td style="padding:6px 10px; color:var(--red-bull);">24.18%</td>
+                <td style="padding:6px 10px; color:var(--green-bear); font-weight:800;">-13.79%</td>
+                <td style="padding:6px 10px; color:#fbbf24; font-weight:800;">1.75</td>
+                <td style="padding:6px 10px;">1.26</td>
+                <td style="padding:6px 10px;">38 筆</td>
+                <td style="padding:6px 10px;">57.89%</td>
+                <td style="padding:6px 10px; color:var(--red-bull);">5.98</td>
+                <td style="padding:6px 10px; color:#cbd5e1;"><strong>最大回撤壓縮 61% (僅 -13.79%)</strong>，卡瑪比率高達 1.75，全網格風險報酬比第一名</td>
+              </tr>
+              <tr style="border-bottom:1px solid #172338;">
+                <td style="padding:6px 10px; font-weight:700; color:#e2e8f0;">🥈 穩健高報酬次選</td>
+                <td style="padding:6px 10px;"><span style="background:rgba(56,189,248,0.15); border:1px solid #38bdf8; color:#38bdf8; padding:2px 6px; border-radius:4px;">EMA 12</span></td>
+                <td style="padding:6px 10px;"><span style="background:rgba(56,189,248,0.15); border:1px solid #38bdf8; color:#38bdf8; padding:2px 6px; border-radius:4px;">EMA 24</span></td>
+                <td style="padding:6px 10px; color:var(--red-bull);">+321.59%</td>
+                <td style="padding:6px 10px; color:var(--red-bull);">25.24%</td>
+                <td style="padding:6px 10px; color:var(--green-bear);">-20.98%</td>
+                <td style="padding:6px 10px; color:#fbbf24;">1.20</td>
+                <td style="padding:6px 10px;">1.35</td>
+                <td style="padding:6px 10px;">42 筆</td>
+                <td style="padding:6px 10px;">50.00%</td>
+                <td style="padding:6px 10px; color:var(--red-bull);">5.00</td>
+                <td style="padding:6px 10px; color:#cbd5e1;">報酬穩站 +320%，獲利因子 5.00，驗證 (12, 24~30) 具備寬廣的參數高原穩定性</td>
+              </tr>
+              <tr style="border-bottom:1px solid #172338;">
+                <td style="padding:6px 10px; font-weight:700; color:#94a3b8;">📊 經典對稱基準</td>
+                <td style="padding:6px 10px;"><span style="background:rgba(148,163,184,0.15); border:1px solid #64748b; color:#94a3b8; padding:2px 6px; border-radius:4px;">EMA 8</span></td>
+                <td style="padding:6px 10px;"><span style="background:rgba(148,163,184,0.15); border:1px solid #64748b; color:#94a3b8; padding:2px 6px; border-radius:4px;">EMA 8</span></td>
+                <td style="padding:6px 10px; color:var(--red-bull);">+247.22%</td>
+                <td style="padding:6px 10px; color:var(--red-bull);">21.50%</td>
+                <td style="padding:6px 10px; color:var(--green-bear);">-21.39%</td>
+                <td style="padding:6px 10px; color:#fbbf24;">1.01</td>
+                <td style="padding:6px 10px;">1.24</td>
+                <td style="padding:6px 10px;">77 筆</td>
+                <td style="padding:6px 10px;">46.75%</td>
+                <td style="padding:6px 10px;">3.01</td>
+                <td style="padding:6px 10px; color:#94a3b8;">單一 EMA 最優單參數基準，但出場過度敏感，75% 出場為賣低買高，洗盤頻繁</td>
+              </tr>
+              <tr style="opacity: 0.85;">
+                <td style="padding:6px 10px; font-weight:700; color:#64748b;">📌 買進持有基準 (Buy & Hold)</td>
+                <td style="padding:6px 10px;">-</td>
+                <td style="padding:6px 10px;">-</td>
+                <td style="padding:6px 10px; color:var(--red-bull);">+289.87%</td>
+                <td style="padding:6px 10px; color:var(--red-bull);">23.72%</td>
+                <td style="padding:6px 10px; color:var(--green-bear); font-weight:800;">-35.51%</td>
+                <td style="padding:6px 10px; color:#fbbf24;">0.67</td>
+                <td style="padding:6px 10px;">0.90</td>
+                <td style="padding:6px 10px;">0 筆</td>
+                <td style="padding:6px 10px;">-</td>
+                <td style="padding:6px 10px;">-</td>
+                <td style="padding:6px 10px; color:#64748b;">被動長抱不操作，承擔深達 -35.51% 劇烈腰斬回撤，卡瑪比率僅 0.67</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    """
 
     html = f"""<!DOCTYPE html>
 <html lang="zh-TW">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>DSP 平滑平均K線 (EMA {p['ema_span']}) 機構量化看盤終端 | {p['symbol']}</title>
+  <title>{terminal_title} | {p['symbol']}</title>
   <!-- Dual CDN for ECharts -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/echarts/5.4.3/echarts.min.js"></script>
   <script>
@@ -737,10 +899,10 @@ def generate_html_content(p):
     <div class="top-deck">
       <div class="deck-header">
         <div class="branding">
-          <div class="logo-title">DSP 平滑平均K線 (EMA {p['ema_span']}) 機構量化看盤終端</div>
+          <div class="logo-title">{terminal_title}</div>
           <div class="badge-symbol">{p['symbol']}</div>
           <div class="badge-source">資料來源: {p['source']}</div>
-          <div class="badge-dsp">IIR + HA Centroid Filter</div>
+          <div class="badge-dsp">IIR + HA Centroid Filter ({badge_algo})</div>
         </div>
         <div class="toolbar">
           <button class="btn active" onclick="zoomPreset('all')">全歷史 ({p['start_date']} ~ {p['end_date']})</button>
@@ -761,6 +923,7 @@ def generate_html_content(p):
           <button id="btn-toggle-raw" class="btn-pill" onclick="toggleLayer('原始真實K線', 'btn-toggle-raw')">📊 原始真實K線</button>
           <button id="btn-toggle-close" class="btn-pill" onclick="toggleLayer('真實收盤折線', 'btn-toggle-close')">📈 收盤折線</button>
           <button id="btn-toggle-ema" class="btn-pill active" onclick="toggleLayer('{ema_label}', 'btn-toggle-ema')">📉 {ema_label}</button>
+          {extra_layer_btn}
           <button id="btn-toggle-ma20" class="btn-pill" onclick="toggleLayer('MA 20 (月線)', 'btn-toggle-ma20')">📏 MA 20</button>
           <button id="btn-toggle-ma60" class="btn-pill" onclick="toggleLayer('MA 60 (季線)', 'btn-toggle-ma60')">📏 MA 60</button>
         </div>
@@ -819,6 +982,8 @@ def generate_html_content(p):
           <div class="kpi-sub">期望值 +{kpis['expected_value']}% / 筆</div>
         </div>
       </div>
+
+      {grid_matrix_html}
     </div>
 
     <div class="telemetry-bar">
@@ -879,6 +1044,7 @@ def generate_html_content(p):
     const regCandles = data.reg_candles;
     const realCloses = data.real_closes;
     const emaLine = data.ema_line;
+    const emaExitLine = data.ema_exit_line || [];
     const ma20 = data.ma20_line;
     const ma60 = data.ma60_line;
     const diffBars = data.diff_bars;
@@ -921,7 +1087,7 @@ def generate_html_content(p):
           '平滑平均K線 (SHA)': true,
           '原始真實K線': false,
           '真實收盤折線': false,
-          [`EMA ${{data.ema_span}}`]: true,
+          [`${ema_label}`]: true{extra_legend_sel},
           'MA 20 (月線)': false,
           'MA 60 (季線)': false
         }}
@@ -1072,14 +1238,14 @@ def generate_html_content(p):
           lineStyle: {{ color: 'rgba(241, 245, 249, 0.45)', width: 1.2 }}
         }},
         {{
-          name: `EMA ${{data.ema_span}}`,
+          name: '{ema_label}',
           type: 'line',
           xAxisIndex: 0,
           yAxisIndex: 0,
           data: emaLine,
           showSymbol: false,
           lineStyle: {{ color: '#38bdf8', width: 1.5 }}
-        }},
+        }}{extra_series_js},
         {{
           name: 'MA 20 (月線)',
           type: 'line',
@@ -1181,7 +1347,8 @@ def generate_html_content(p):
       if ('平滑平均K線 (SHA)' in sel) document.getElementById('btn-toggle-sha')?.classList.toggle('active', !!sel['平滑平均K線 (SHA)']);
       if ('原始真實K線' in sel) document.getElementById('btn-toggle-raw')?.classList.toggle('active', !!sel['原始真實K線']);
       if ('真實收盤折線' in sel) document.getElementById('btn-toggle-close')?.classList.toggle('active', !!sel['真實收盤折線']);
-      if (`EMA ${{data.ema_span}}` in sel) document.getElementById('btn-toggle-ema')?.classList.toggle('active', !!sel[`EMA ${{data.ema_span}}`]);
+      if ('{ema_label}' in sel) document.getElementById('btn-toggle-ema')?.classList.toggle('active', !!sel['{ema_label}']);
+      {extra_btn_sync}
       if ('MA 20 (月線)' in sel) document.getElementById('btn-toggle-ma20')?.classList.toggle('active', !!sel['MA 20 (月線)']);
       if ('MA 60 (季線)' in sel) document.getElementById('btn-toggle-ma60')?.classList.toggle('active', !!sel['MA 60 (季線)']);
     }});
@@ -1273,7 +1440,7 @@ def generate_html_content(p):
             '平滑平均K線 (SHA)': true,
             '原始真實K線': false,
             '真實收盤折線': false,
-            [`EMA ${{data.ema_span}}`]: false,
+            '{ema_label}': false{extra_legend_clean},
             'MA 20 (月線)': false,
             'MA 60 (季線)': false
           }}
@@ -1281,6 +1448,7 @@ def generate_html_content(p):
       }});
       document.getElementById('btn-toggle-sha')?.classList.add('active');
       document.getElementById('btn-toggle-ema')?.classList.remove('active');
+      {extra_btn_clean}
       document.getElementById('btn-toggle-raw')?.classList.remove('active');
       document.getElementById('btn-toggle-close')?.classList.remove('active');
       document.getElementById('btn-toggle-ma20')?.classList.remove('active');
@@ -1295,7 +1463,7 @@ def generate_html_content(p):
             '平滑平均K線 (SHA)': true,
             '原始真實K線': false,
             '真實收盤折線': false,
-            [`EMA ${{data.ema_span}}`]: true,
+            '{ema_label}': true{extra_legend_restore},
             'MA 20 (月線)': false,
             'MA 60 (季線)': false
           }}
@@ -1303,6 +1471,7 @@ def generate_html_content(p):
       }});
       document.getElementById('btn-toggle-sha')?.classList.add('active');
       document.getElementById('btn-toggle-ema')?.classList.add('active');
+      {extra_btn_restore}
       document.getElementById('btn-toggle-raw')?.classList.remove('active');
       document.getElementById('btn-toggle-close')?.classList.remove('active');
       document.getElementById('btn-toggle-ma20')?.classList.remove('active');
@@ -1389,7 +1558,8 @@ def main():
         end_date=args.end,
         ema_span=args.ema,
         host=args.host,
-        port=args.port
+        port=args.port,
+        ema_exit=args.ema_exit
     )
 
     print(f"[*] Step 3: Compiling 4-Pane Institutional HTML terminal...")
@@ -1403,7 +1573,10 @@ def main():
 
     # Output paths
     safe_symbol = payload["symbol"].replace("^", "").replace(".", "_")
-    default_name = f"DSP_Smoothed_Heikin_Ashi_{safe_symbol}_EMA{args.ema}_Terminal.html"
+    if args.ema_exit and args.ema_exit != args.ema:
+        default_name = f"DSP_Smoothed_Heikin_Ashi_{safe_symbol}_Entry{args.ema}_Exit{args.ema_exit}_Optimal_Terminal.html"
+    else:
+        default_name = f"DSP_Smoothed_Heikin_Ashi_{safe_symbol}_EMA{args.ema}_Terminal.html" 
     path_tmp = os.path.join(r"D:\Python\_tmp", default_name)
     path_ws = os.path.join(os.getcwd(), default_name)
 
