@@ -487,7 +487,8 @@ def generate_html_content(p):
         extra_btn_clean = ""
         extra_btn_restore = ""
 
-    grid_matrix_html = """
+    if is_asymmetric and "MTW" in p["symbol"]:
+        grid_matrix_html = """
       <div class="grid-card" style="background: rgba(13, 21, 34, 0.75); border: 1px solid #1e3a8a; border-radius: 8px; padding: 12px 16px; margin-bottom: 12px;">
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; flex-wrap:wrap; gap:8px;">
           <div style="font-size:13px; font-weight:700; color:#38bdf8; display:flex; align-items:center; gap:6px;">
@@ -591,6 +592,8 @@ def generate_html_content(p):
         </div>
       </div>
     """
+    else:
+        grid_matrix_html = ""
 
     html = f"""<!DOCTYPE html>
 <html lang="zh-TW">
