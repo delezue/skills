@@ -23,9 +23,11 @@ def parse_args():
     parser.add_argument("--start", type=str, default="2020-01-01", help="Evaluation start date (YYYY-MM-DD)")
     parser.add_argument("--end", type=str, default=datetime.today().strftime('%Y-%m-%d'), help="Evaluation end date (YYYY-MM-DD)")
     parser.add_argument("--len", type=int, default=20, help="Momentum & Channel length (default: 20)")
+    parser.add_argument("--len-exit", type=int, default=None, help="Channel exit length for asymmetric models (default: same as --len)")
     parser.add_argument("--sig", type=int, default=3, help="Signal smoothing length (default: 3)")
     parser.add_argument("--dfl", type=int, default=28, help="Directional Flux length (default: 28)")
     parser.add_argument("--trs", type=int, default=30, help="Divergence sensitivity threshold (default: 30)")
+    parser.add_argument("--model", type=str, default="m1", choices=["m1", "m2", "m3", "m4", "m5"], help="Initial active model (default: m1)")
     parser.add_argument("--out", type=str, default="", help="Custom output HTML path")
     return parser.parse_args()
 
@@ -70,7 +72,9 @@ def fetch_data(symbol, start_date, end_date):
         "start_idx": start_idx
     }
 
-def generate_html(data, init_len, init_sig, init_dfl, init_trs, symbol_name):
+def generate_html(data, init_len, init_sig, init_dfl, init_trs, symbol_name, init_len_exit=None, init_model="m1"):
+    if init_len_exit is None:
+        init_len_exit = init_len
     raw_json = json.dumps(data)
     
     html = f"""<!DOCTYPE html>
@@ -175,16 +179,22 @@ def generate_html(data, init_len, init_sig, init_dfl, init_trs, symbol_name):
     /* Parameter Sliders Grid */
     .params-grid {{
       display: grid;
-      grid-template-columns: repeat(4, 1fr) auto;
-      gap: 14px;
+      grid-template-columns: repeat(5, 1fr) auto;
+      gap: 12px;
       align-items: center;
       margin-bottom: 12px;
     }}
-    @media (max-width: 1200px) {{
-      .params-grid {{ grid-template-columns: repeat(2, 1fr); }}
+    @media (max-width: 1400px) {{
+      .params-grid {{ grid-template-columns: repeat(3, 1fr); }}
     }}
-    @media (max-width: 768px) {{
+    @media (max-width: 900px) {{
       .params-grid {{ grid-template-columns: 1fr; }}
+    }}
+    .preset-btns {{
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 4px;
+      justify-content: center;
     }}
     .param-box {{
       background: var(--bg-subpanel);
@@ -232,12 +242,7 @@ def generate_html(data, init_len, init_sig, init_dfl, init_trs, symbol_name):
       cursor: pointer;
       box-shadow: 0 0 8px rgba(56, 189, 248, 0.5);
     }}
-    .preset-btns {{
-      display: flex;
-      flex-direction: column;
-      gap: 5px;
-      justify-content: center;
-    }}
+/* preset-btns styled in grid */
     .btn-preset {{
       background: var(--bg-subpanel);
       border: 1px solid var(--border-color);
@@ -497,11 +502,21 @@ def generate_html(data, init_len, init_sig, init_dfl, init_trs, symbol_name):
       <div class="params-grid">
         <div class="param-box">
           <div class="param-top">
-            <span class="param-name">動量長度 len (通道基準與回歸)</span>
+            <span class="param-name">進場長度 len (通道基準與回歸)</span>
             <span class="param-val" id="val-len">{init_len}</span>
           </div>
           <div class="slider-row">
             <input type="range" id="input-len" min="7" max="50" step="1" value="{init_len}" oninput="onParamChange()">
+          </div>
+        </div>
+
+        <div class="param-box">
+          <div class="param-top">
+            <span class="param-name">出場長度 len_exit (非對稱中線)</span>
+            <span class="param-val" id="val-len-exit">{init_len_exit}</span>
+          </div>
+          <div class="slider-row">
+            <input type="range" id="input-len-exit" min="7" max="50" step="1" value="{init_len_exit}" oninput="onParamChange()">
           </div>
         </div>
 
@@ -527,7 +542,7 @@ def generate_html(data, init_len, init_sig, init_dfl, init_trs, symbol_name):
 
         <div class="param-box">
           <div class="param-top">
-            <span class="param-name">背離靈敏度 trs (Divergence Threshold)</span>
+            <span class="param-name">背離靈敏度 trs (Divergence)</span>
             <span class="param-val" id="val-trs">{init_trs}</span>
           </div>
           <div class="slider-row">
@@ -536,9 +551,12 @@ def generate_html(data, init_len, init_sig, init_dfl, init_trs, symbol_name):
         </div>
 
         <div class="preset-btns">
-          <button class="btn-preset active-preset" id="preset-best" onclick="applyPreset(20, 3, 28, 30, 'preset-best')">🏆 中線波段 (20, 3, 28, 30)</button>
-          <button class="btn-preset" id="preset-highwin" onclick="applyPreset(33, 3, 34, 25, 'preset-highwin')">🛡️ 長期穩健 (33, 3, 34, 25)</button>
-          <button class="btn-preset" id="preset-default" onclick="applyPreset(14, 7, 28, 30, 'preset-default')">⚡ 敏銳突破 (14, 7, 28, 30)</button>
+          <button class="btn-preset" id="preset-asym-ret" onclick="applyPreset(20, 3, 28, 30, 'preset-asym-ret', 'm1', 32)">👑 非對稱總報酬王 (進20/出32: +283.0%)</button>
+          <button class="btn-preset" id="preset-asym-cal" onclick="applyPreset(28, 3, 28, 30, 'preset-asym-cal', 'm1', 21)">🛡️ 非對稱卡瑪冠軍 (進28/出21: +269.9%)</button>
+          <button class="btn-preset" id="preset-grid-m1" onclick="applyPreset(37, 3, 28, 30, 'preset-grid-m1', 'm1', 37)">🏆 網格對稱最佳長度 (len 37: +244.2%)</button>
+          <button class="btn-preset" id="preset-highwin" onclick="applyPreset(33, 3, 34, 25, 'preset-highwin', 'm5', 33)">🎯 模式5 高勝率波段 (勝率 71.4%, PF 7.68)</button>
+          <button class="btn-preset" id="preset-m5-mom" onclick="applyPreset(14, 7, 28, 30, 'preset-m5-mom', 'm5', 14)">⚡ 模式5 敏銳動量突破 (14, 7: +259.2%)</button>
+          <button class="btn-preset active-preset" id="preset-best" onclick="applyPreset(20, 3, 28, 30, 'preset-best', 'm1', 20)">⚖️ 經典基準中線 (20, 3: +241.3%)</button>
         </div>
       </div>
 
@@ -546,7 +564,7 @@ def generate_html(data, init_len, init_sig, init_dfl, init_trs, symbol_name):
       <div class="model-deck">
         <span class="model-deck-title">🎯 多空分界線核心架構：</span>
         <div class="model-btn-group">
-          <button class="btn-model active-model" id="model-m1" onclick="switchModel('m1')">
+          <button class="btn-model" id="model-m1" onclick="switchModel('m1')">
             <strong>模式 1 (核心)</strong>：通道中線基準穿透 (Close &gt; mid_baseline)
           </button>
           <button class="btn-model" id="model-m2" onclick="switchModel('m2')">
@@ -678,7 +696,8 @@ def generate_html(data, init_len, init_sig, init_dfl, init_trs, symbol_name):
     const evalDates = allDates.slice(evalStartIdx);
     const nEval = evalDates.length;
 
-    let currentModel = 'm1';
+    let currentModel = '{init_model}';
+    let currentLenExit = {init_len_exit};
     let subChartMode = 'flux'; // 'flux' or 'bias'
     let showScatter = true;
     let showCandle = false;
@@ -687,6 +706,10 @@ def generate_html(data, init_len, init_sig, init_dfl, init_trs, symbol_name):
     let showSignals = true;
 
     const chart = echarts.init(document.getElementById('main-interactive-chart'));
+
+    // Set initial active model button
+    const initModelBtn = document.getElementById(`model-${{currentModel}}`);
+    if (initModelBtn) initModelBtn.classList.add('active-model');
 
     // Robust SMA that gracefully handles NaNs
     function ta_sma(arr, len) {{
@@ -789,7 +812,8 @@ def generate_html(data, init_len, init_sig, init_dfl, init_trs, symbol_name):
 
     let currentCalc = null;
 
-    function calculateAll(lenVal, sigVal, dflVal, trsVal, modelKey) {{
+    function calculateAll(lenVal, sigVal, dflVal, trsVal, modelKey, lenExitVal) {{
+      if (!lenExitVal) lenExitVal = lenVal;
       const hl2 = new Float64Array(totalBars);
       for (let i = 0; i < totalBars; i++) hl2[i] = (allHighs[i] + allLows[i]) / 2.0;
 
@@ -804,6 +828,19 @@ def generate_html(data, init_len, init_sig, init_dfl, init_trs, symbol_name):
         mid_baseline[i] = (z_hl2 + av[i]) / 2.0;
         const z_width = highest_len[i] - lowest_len[i];
         raw_osc[i] = (z_width === 0 || isNaN(z_width)) ? NaN : (allCloses[i] - mid_baseline[i]) / z_width * 100.0;
+      }}
+
+      // Exit baseline for asymmetric model
+      let mid_baseline_exit = mid_baseline;
+      if (lenExitVal !== lenVal) {{
+        const av_exit = ta_sma(hl2, lenExitVal);
+        const highest_exit = ta_highest(allHighs, lenExitVal);
+        const lowest_exit = ta_lowest(allLows, lenExitVal);
+        mid_baseline_exit = new Float64Array(totalBars);
+        for (let i = 0; i < totalBars; i++) {{
+          const z_hl2_exit = (highest_exit[i] + lowest_exit[i]) / 2.0;
+          mid_baseline_exit[i] = (z_hl2_exit + av_exit[i]) / 2.0;
+        }}
       }}
 
       const weights = new Float64Array(lenVal);
@@ -882,6 +919,7 @@ def generate_html(data, init_len, init_sig, init_dfl, init_trs, symbol_name):
 
         const c_prev = allCloses[i - 1];
         const mid_prev = mid_baseline[i - 1];
+        const mid_prev_exit = mid_baseline_exit[i - 1];
         const atr_prev = atr_len[i - 1];
         const mom_prev = mom[i - 1];
         const sig_prev = sigSeries[i - 1];
@@ -890,19 +928,19 @@ def generate_html(data, init_len, init_sig, init_dfl, init_trs, symbol_name):
         if (modelKey === 'm1') {{
           // 模式 1：通道中線基準穿透
           buySignal = c_prev > mid_prev;
-          sellSignal = c_prev < mid_prev;
+          sellSignal = c_prev < mid_prev_exit;
         }} else if (modelKey === 'm2') {{
           // 模式 2：通道中線 + 0.2 ATR 裕度
           buySignal = c_prev > (mid_prev + 0.2 * atr_prev);
-          sellSignal = c_prev < mid_prev;
+          sellSignal = c_prev < mid_prev_exit;
         }} else if (modelKey === 'm3') {{
           // 模式 3：雙向 ATR 滯後帶
           buySignal = c_prev > (mid_prev + 0.2 * atr_prev);
-          sellSignal = c_prev < (mid_prev - 0.2 * atr_prev);
+          sellSignal = c_prev < (mid_prev_exit - 0.2 * atr_prev);
         }} else if (modelKey === 'm4') {{
           // 模式 4：中線 + 動量共振
           buySignal = (c_prev > mid_prev) && (mom_prev > 0);
-          sellSignal = c_prev < mid_prev;
+          sellSignal = c_prev < mid_prev_exit;
         }} else if (modelKey === 'm5') {{
           // 模式 5：Squeeze Deluxe sig > 0
           buySignal = sig_prev > 0 && sig_prev2 <= 0;
@@ -1010,6 +1048,7 @@ def generate_html(data, init_len, init_sig, init_dfl, init_trs, symbol_name):
       const evalCloses = allCloses.slice(evalStartIdx);
       const evalCandles = [];
       const evalMid = [];
+      const evalMidExit = [];
       const evalUpper = [];
       const evalLower = [];
       const evalBiasBar = [];
@@ -1030,6 +1069,8 @@ def generate_html(data, init_len, init_sig, init_dfl, init_trs, symbol_name):
         
         const mBaseline = isNaN(mid_baseline[i]) ? null : Number(mid_baseline[i].toFixed(2));
         evalMid.push(mBaseline);
+        const mBaselineExit = isNaN(mid_baseline_exit[i]) ? null : Number(mid_baseline_exit[i].toFixed(2));
+        evalMidExit.push(mBaselineExit);
         evalUpper.push(isNaN(highest_len[i]) ? null : Number(highest_len[i].toFixed(2)));
         evalLower.push(isNaN(lowest_len[i]) ? null : Number(lowest_len[i].toFixed(2)));
 
@@ -1120,7 +1161,7 @@ def generate_html(data, init_len, init_sig, init_dfl, init_trs, symbol_name):
         mdd: Number(mdd.toFixed(2)), sharpe: Number(sharpe.toFixed(2)),
         calmar: Number(calmar.toFixed(2)), winRate: Number(winRate.toFixed(1)),
         profitFactor: Number(profitFactor.toFixed(2)), trades: trades,
-        evalCloses: evalCloses, evalCandles: evalCandles, evalMid: evalMid,
+        evalCloses: evalCloses, evalCandles: evalCandles, evalMid: evalMid, evalMidExit: (lenExitVal !== lenVal) ? evalMidExit : null, isAsymmetric: (lenExitVal !== lenVal), lenVal: lenVal, lenExitVal: lenExitVal,
         evalUpper: evalUpper, evalLower: evalLower, evalBiasBar: evalBiasBar,
         evalMomBar: evalMomBar, evalSig: evalSig, evalSqzDots: evalSqzDots,
         evalDfo: evalDfo, evalPos: evalPos, scatterPoints: scatterPoints,
@@ -1267,7 +1308,7 @@ def generate_html(data, init_len, init_sig, init_dfl, init_trs, symbol_name):
             z: 1
           }},
           {{
-            name: '通道中線 (mid_baseline)',
+            name: '通道中線 (進場 mid)',
             type: 'line',
             xAxisIndex: 0,
             yAxisIndex: 0,
@@ -1277,6 +1318,17 @@ def generate_html(data, init_len, init_sig, init_dfl, init_trs, symbol_name):
             lineStyle: {{ width: 2.2, type: 'solid' }},
             z: 4
           }},
+          ...(calc.evalMidExit ? [{{
+            name: `出場通道中線 (len ${{calc.lenExitVal}})`,
+            type: 'line',
+            xAxisIndex: 0,
+            yAxisIndex: 0,
+            data: showMid ? calc.evalMidExit : [],
+            showSymbol: false,
+            itemStyle: {{ color: '#c084fc' }},
+            lineStyle: {{ width: 1.8, type: 'dashed' }},
+            z: 4
+          }}] : []),
           {{
             name: '外通道上界',
             type: 'line',
@@ -1352,37 +1404,58 @@ def generate_html(data, init_len, init_sig, init_dfl, init_trs, symbol_name):
 
     function onParamChange() {{
       const lenVal = parseInt(document.getElementById('input-len').value);
+      const lenExitElem = document.getElementById('input-len-exit');
+      const lenExitVal = lenExitElem ? parseInt(lenExitElem.value) : lenVal;
       const sigVal = parseInt(document.getElementById('input-sig').value);
       const dflVal = parseInt(document.getElementById('input-dfl').value);
       const trsVal = parseInt(document.getElementById('input-trs').value);
 
       document.getElementById('val-len').innerText = lenVal;
+      if (document.getElementById('val-len-exit')) {{
+        document.getElementById('val-len-exit').innerText = lenExitVal;
+      }}
       document.getElementById('val-sig').innerText = sigVal;
       document.getElementById('val-dfl').innerText = dflVal;
       document.getElementById('val-trs').innerText = trsVal;
 
       document.querySelectorAll('.btn-preset').forEach(b => b.classList.remove('active-preset'));
 
-      currentCalc = calculateAll(lenVal, sigVal, dflVal, trsVal, currentModel);
+      currentCalc = calculateAll(lenVal, sigVal, dflVal, trsVal, currentModel, lenExitVal);
       updateDOM(currentCalc);
       renderChart(currentCalc);
     }}
 
-    function applyPreset(len, sig, dfl, trs, btnId) {{
+    function applyPreset(len, sig, dfl, trs, btnId, targetModel, lenExit) {{
+      if (!lenExit) lenExit = len;
       document.getElementById('input-len').value = len;
+      const lenExitElem = document.getElementById('input-len-exit');
+      if (lenExitElem) lenExitElem.value = lenExit;
       document.getElementById('input-sig').value = sig;
       document.getElementById('input-dfl').value = dfl;
       document.getElementById('input-trs').value = trs;
 
       document.getElementById('val-len').innerText = len;
+      if (document.getElementById('val-len-exit')) {{
+        document.getElementById('val-len-exit').innerText = lenExit;
+      }}
       document.getElementById('val-sig').innerText = sig;
       document.getElementById('val-dfl').innerText = dfl;
       document.getElementById('val-trs').innerText = trs;
 
       document.querySelectorAll('.btn-preset').forEach(b => b.classList.remove('active-preset'));
-      if (btnId) document.getElementById(btnId).classList.add('active-preset');
+      if (btnId) {{
+        const el = document.getElementById(btnId);
+        if (el) el.classList.add('active-preset');
+      }}
 
-      currentCalc = calculateAll(len, sig, dfl, trs, currentModel);
+      if (targetModel && targetModel !== currentModel) {{
+        currentModel = targetModel;
+        document.querySelectorAll('.btn-model').forEach(b => b.classList.remove('active-model'));
+        const mBtn = document.getElementById(`model-${{targetModel}}`);
+        if (mBtn) mBtn.classList.add('active-model');
+      }}
+
+      currentCalc = calculateAll(len, sig, dfl, trs, currentModel, lenExit);
       updateDOM(currentCalc);
       renderChart(currentCalc);
     }}
@@ -1394,11 +1467,13 @@ def generate_html(data, init_len, init_sig, init_dfl, init_trs, symbol_name):
       if (activeBtn) activeBtn.classList.add('active-model');
 
       const lenVal = parseInt(document.getElementById('input-len').value);
+      const lenExitElem = document.getElementById('input-len-exit');
+      const lenExitVal = lenExitElem ? parseInt(lenExitElem.value) : lenVal;
       const sigVal = parseInt(document.getElementById('input-sig').value);
       const dflVal = parseInt(document.getElementById('input-dfl').value);
       const trsVal = parseInt(document.getElementById('input-trs').value);
 
-      currentCalc = calculateAll(lenVal, sigVal, dflVal, trsVal, currentModel);
+      currentCalc = calculateAll(lenVal, sigVal, dflVal, trsVal, currentModel, lenExitVal);
       updateDOM(currentCalc);
       renderChart(currentCalc);
     }}
@@ -1537,7 +1612,7 @@ def generate_html(data, init_len, init_sig, init_dfl, init_trs, symbol_name):
     }}
 
     // Initial setup with Mode 1
-    currentCalc = calculateAll({init_len}, {init_sig}, {init_dfl}, {init_trs}, 'm1');
+    currentCalc = calculateAll({init_len}, {init_sig}, {init_dfl}, {init_trs}, currentModel, {init_len_exit});
     updateDOM(currentCalc);
     renderChart(currentCalc);
 
@@ -1557,10 +1632,23 @@ def main():
     data = fetch_data(symbol, args.start, args.end)
     
     # 2. Generate HTML
-    html_content = generate_html(data, args.len, args.sig, args.dfl, args.trs, symbol)
+    len_exit = args.len_exit if args.len_exit is not None else args.len
+    html_content = generate_html(data, args.len, args.sig, args.dfl, args.trs, symbol, len_exit, args.model)
     
     # 3. Determine output paths
-    out_name = f"{clean_sym}_channel_baseline_terminal.html"
+    if args.out:
+        out_name = os.path.basename(args.out)
+    elif len_exit != args.len:
+        out_name = f"{clean_sym}_Channel_Baseline_Asym_Entry{args.len}_Exit{len_exit}_Optimal_Terminal.html"
+    elif args.len == 37:
+        out_name = f"{clean_sym}_Channel_Baseline_Optimal_len37_Terminal.html"
+    elif args.len == 33 and args.sig == 3 and args.model == "m5":
+        out_name = f"{clean_sym}_Channel_Baseline_M5_HighWin_len33_Terminal.html"
+    elif args.len == 14 and args.sig == 7 and args.model == "m5":
+        out_name = f"{clean_sym}_Channel_Baseline_M5_Momentum_len14_Terminal.html"
+    else:
+        out_name = f"{clean_sym}_channel_baseline_terminal.html"
+
     out_tmp = os.path.join(r"D:\Python\_tmp", out_name)
     out_cwd = os.path.abspath(args.out if args.out else out_name)
     
