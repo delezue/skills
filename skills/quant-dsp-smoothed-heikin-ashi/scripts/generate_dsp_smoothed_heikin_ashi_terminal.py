@@ -7,14 +7,18 @@ License: Proprietary / Institutional Standard
 
 Cascaded Digital Signal Processing (DSP) Architecture:
 1. Supports dual market data ingestion:
-   - moomoo OpenD (127.0.0.1:11111) for HK/US/SG futures & equities (e.g. HK.MTWmain, HK.00700, US.NVDA).
+   - moomoo OpenD (127.0.0.1:11111) for HK/US/SG futures & equities (e.g. US.QQQ, US.SMH, HK.MTWmain).
    - yfinance for global stock and index symbols (e.g. ^TWII, 2330.TW, SPY, QQQ).
 2. 1st-order IIR Low-Pass Filter (EMA Span N, default N=8) pre-smoothes raw Open, High, Low, Close.
 3. Heikin-Ashi Autoregressive Centroid Filter computes smooth trend candles.
 4. 4-State Differential Momentum Oscillator (shaClose - shaOpen).
 5. Strictly 0-Lookahead Next-Day Open Execution Backtest Engine.
 6. Generates Dark Institutional 4-Pane ECharts Terminal HTML with Click-to-Zoom Trade Table.
-7. Validates generated scripts via node --check (Exit code 0).
+7. Enhanced Customizable Layer Controls:
+   - Interactive Layer Toggles (SHA Candles, Raw Candles, Buy/Sell Markpoints, Close Line, EMA, MA20/60).
+   - Ultra-Clean Mode & Focus Mode (expanded main chart).
+   - Interactive ECharts Legend with synchronized pill buttons.
+8. Validates generated scripts via node --check (Exit code 0).
 """
 
 import argparse
@@ -31,7 +35,7 @@ import pandas as pd
 
 def parse_arguments():
     parser = argparse.ArgumentParser(description="Generate DSP Smoothed Heikin-Ashi Terminal HTML")
-    parser.add_argument("--symbol", type=str, default="^TWII", help="Ticker symbol (e.g. ^TWII, HK.MTWmain, MTWmain, 2330.TW, 0050.TW, SPY, QQQ, NVDA)")
+    parser.add_argument("--symbol", type=str, default="^TWII", help="Ticker symbol (e.g. ^TWII, QQQ, SMH, HK.MTWmain, 2330.TW, 0050.TW, SPY, NVDA)")
     parser.add_argument("--source", type=str, choices=["auto", "yfinance", "moomoo"], default="auto", help="Data source: auto, yfinance, or moomoo (default: auto)")
     parser.add_argument("--host", type=str, default="127.0.0.1", help="moomoo OpenD host (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=11111, help="moomoo OpenD port (default: 11111)")
@@ -50,12 +54,20 @@ def fetch_from_moomoo(symbol, start_date, end_date, host, port):
         raise ImportError("moomoo Python package is not installed. Run: pip install moomoo-api")
 
     # Normalize symbol
-    norm_symbol = symbol
-    if not any(symbol.startswith(p) for p in ["HK.", "US.", "SG.", "SH.", "SZ."]):
-        if "MTW" in symbol.upper():
-            norm_symbol = "HK.MTWmain" if "main" in symbol.lower() else f"HK.{symbol}"
+    norm_symbol = symbol.strip()
+    if not any(norm_symbol.startswith(p) for p in ["HK.", "US.", "SG.", "SH.", "SZ."]):
+        if "MTW" in norm_symbol.upper():
+            norm_symbol = "HK.MTWmain" if "main" in norm_symbol.lower() else f"HK.{norm_symbol}"
+        elif norm_symbol.isdigit():
+            if len(norm_symbol) == 5:
+                norm_symbol = f"HK.{norm_symbol}"
+            elif norm_symbol.startswith("6"):
+                norm_symbol = f"SH.{norm_symbol}"
+            else:
+                norm_symbol = f"SZ.{norm_symbol}"
         else:
-            norm_symbol = f"HK.{symbol}"
+            # Alphabetic tickers: QQQ, SMH, NVDA, TSM, SPY, AAPL -> US
+            norm_symbol = f"US.{norm_symbol.upper()}"
 
     quote_ctx = OpenQuoteContext(host=host, port=port)
     all_dfs = []
@@ -121,7 +133,6 @@ def fetch_from_yfinance(symbol, start_date, end_date):
 
 
 def fetch_and_prepare_data(symbol, source, start_date, end_date, ema_span, host, port):
-    # Determine data source
     use_moomoo = False
     if source == "moomoo":
         use_moomoo = True
@@ -130,7 +141,6 @@ def fetch_and_prepare_data(symbol, source, start_date, end_date, ema_span, host,
             use_moomoo = True
 
     if use_moomoo:
-        # Pre-warm with start minus 365 days
         start_dt = pd.to_datetime(start_date)
         warmup_dt = start_dt - pd.DateOffset(days=365)
         warmup_str = warmup_dt.strftime("%Y-%m-%d")
@@ -418,6 +428,7 @@ def fetch_and_prepare_data(symbol, source, start_date, end_date, ema_span, host,
 def generate_html_content(p):
     kpis = p["kpis"]
     payload_json = json.dumps(p)
+    ema_label = f"EMA {p['ema_span']}"
 
     html = f"""<!DOCTYPE html>
 <html lang="zh-TW">
@@ -549,6 +560,60 @@ def generate_html_content(p):
       border-color: #3b82f6;
       box-shadow: 0 0 10px rgba(59, 130, 246, 0.4);
     }}
+
+    /* Layer Controls Deck */
+    .layer-control-deck {{
+      background: rgba(13, 21, 34, 0.7);
+      border: 1px solid #1e293b;
+      border-radius: 8px;
+      padding: 8px 14px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-bottom: 12px;
+    }}
+    .layer-group {{
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }}
+    .layer-group-title {{
+      font-size: 11px;
+      font-weight: 700;
+      color: #64748b;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      margin-right: 4px;
+    }}
+    .btn-pill {{
+      background: #1e293b;
+      color: #94a3b8;
+      border: 1px solid #334155;
+      padding: 4px 10px;
+      font-size: 11px;
+      font-weight: 600;
+      border-radius: 20px;
+      cursor: pointer;
+      transition: all 0.2s ease;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }}
+    .btn-pill:hover {{
+      background: #334155;
+      color: #ffffff;
+      border-color: #475569;
+    }}
+    .btn-pill.active {{
+      background: rgba(37, 99, 235, 0.25);
+      color: #60a5fa;
+      border-color: #3b82f6;
+      box-shadow: 0 0 8px rgba(59, 130, 246, 0.3);
+    }}
+
     .kpi-strip {{
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
@@ -686,6 +751,27 @@ def generate_html_content(p):
           <button class="btn" onclick="zoomPreset('recent1y')">近 1 年</button>
         </div>
       </div>
+
+      <!-- Layer Control & View Customization Deck -->
+      <div class="layer-control-deck">
+        <div class="layer-group">
+          <span class="layer-group-title">圖層開關 (點擊隱藏/顯示):</span>
+          <button id="btn-toggle-sha" class="btn-pill active" onclick="toggleLayer('平滑平均K線 (SHA)', 'btn-toggle-sha')">🕯️ 平滑K線 (SHA)</button>
+          <button id="btn-toggle-marks" class="btn-pill active" onclick="toggleMarkPoints()">🏷️ 買賣點標籤</button>
+          <button id="btn-toggle-raw" class="btn-pill" onclick="toggleLayer('原始真實K線', 'btn-toggle-raw')">📊 原始真實K線</button>
+          <button id="btn-toggle-close" class="btn-pill" onclick="toggleLayer('真實收盤折線', 'btn-toggle-close')">📈 收盤折線</button>
+          <button id="btn-toggle-ema" class="btn-pill active" onclick="toggleLayer('{ema_label}', 'btn-toggle-ema')">📉 {ema_label}</button>
+          <button id="btn-toggle-ma20" class="btn-pill" onclick="toggleLayer('MA 20 (月線)', 'btn-toggle-ma20')">📏 MA 20</button>
+          <button id="btn-toggle-ma60" class="btn-pill" onclick="toggleLayer('MA 60 (季線)', 'btn-toggle-ma60')">📏 MA 60</button>
+        </div>
+        <div class="layer-group">
+          <span class="layer-group-title">視圖模式:</span>
+          <button id="btn-clean-mode" class="btn-pill" onclick="setCleanMode()">✨ 一鍵極簡純淨</button>
+          <button id="btn-focus-mode" class="btn-pill" onclick="toggleFocusMode()">🔍 專注主圖 (放大K線)</button>
+          <button id="btn-restore-all" class="btn-pill" onclick="restoreAllPanes()">🔄 完整 4 窗格</button>
+        </div>
+      </div>
+
       <div class="kpi-strip">
         <div class="kpi-card">
           <div class="kpi-label">總報酬率 (Total Return)</div>
@@ -737,7 +823,7 @@ def generate_html_content(p):
 
     <div class="telemetry-bar">
       <div class="tele-item">日期: <span id="hud-date">-</span></div>
-      <div class="tele-item">期貨收盤: <span id="hud-close">-</span></div>
+      <div class="tele-item">標的收盤: <span id="hud-close">-</span></div>
       <div class="tele-item">平滑平均K線: <span id="hud-ha-oc">-</span></div>
       <div class="tele-item">K線形態特徵: <span id="hud-pattern">-</span></div>
       <div class="tele-item">動量差值 (Close-Open): <span id="hud-diff">-</span></div>
@@ -790,6 +876,7 @@ def generate_html_content(p):
     const data = {payload_json};
     const dates = data.dates;
     const shaCandles = data.sha_candles;
+    const regCandles = data.reg_candles;
     const realCloses = data.real_closes;
     const emaLine = data.ema_line;
     const ma20 = data.ma20_line;
@@ -802,6 +889,9 @@ def generate_html_content(p):
     const morphology = data.morphology;
     const buyMarkers = data.buy_markers;
     const sellMarkers = data.sell_markers;
+
+    let marksVisible = true;
+    let focusMode = false;
 
     const chartDom = document.getElementById('main-chart');
     const chart = echarts.init(chartDom);
@@ -821,12 +911,27 @@ def generate_html_content(p):
         textStyle: {{ color: '#f1f5f9', fontSize: 12 }},
         padding: [10, 14]
       }},
+      legend: {{
+        show: true,
+        type: 'scroll',
+        top: 2,
+        right: 30,
+        textStyle: {{ color: '#94a3b8', fontSize: 11 }},
+        selected: {{
+          '平滑平均K線 (SHA)': true,
+          '原始真實K線': false,
+          '真實收盤折線': false,
+          [`EMA ${{data.ema_span}}`]: true,
+          'MA 20 (月線)': false,
+          'MA 60 (季線)': false
+        }}
+      }},
       axisPointer: {{
         link: [{{ xAxisIndex: 'all' }}],
         label: {{ backgroundColor: '#1e293b' }}
       }},
       grid: [
-        {{ left: 55, right: 30, top: 25, height: '42%' }},
+        {{ left: 55, right: 30, top: 32, height: '40%' }},
         {{ left: 55, right: 30, top: '48%', height: '14%' }},
         {{ left: 55, right: 30, top: '64%', height: '7%' }},
         {{ left: 55, right: 30, top: '73%', height: '22%' }}
@@ -945,7 +1050,20 @@ def generate_html_content(p):
           }}
         }},
         {{
-          name: '期貨收盤折線',
+          name: '原始真實K線',
+          type: 'candlestick',
+          xAxisIndex: 0,
+          yAxisIndex: 0,
+          data: regCandles,
+          itemStyle: {{
+            color: '#f87171',
+            color0: '#34d399',
+            borderColor: '#f87171',
+            borderColor0: '#34d399'
+          }}
+        }},
+        {{
+          name: '真實收盤折線',
           type: 'line',
           xAxisIndex: 0,
           yAxisIndex: 0,
@@ -1057,10 +1175,140 @@ def generate_html_content(p):
       document.getElementById('hud-nav').innerHTML = `淨值: <strong>${{navVal}}</strong> (<span style="color:var(--green-bear)">回撤:${{ddVal}}%</span>)`;
     }});
 
+    // Sync Legend selection with Button active classes
+    chart.on('legendselectchanged', function(params) {{
+      const sel = params.selected;
+      if ('平滑平均K線 (SHA)' in sel) document.getElementById('btn-toggle-sha')?.classList.toggle('active', !!sel['平滑平均K線 (SHA)']);
+      if ('原始真實K線' in sel) document.getElementById('btn-toggle-raw')?.classList.toggle('active', !!sel['原始真實K線']);
+      if ('真實收盤折線' in sel) document.getElementById('btn-toggle-close')?.classList.toggle('active', !!sel['真實收盤折線']);
+      if (`EMA ${{data.ema_span}}` in sel) document.getElementById('btn-toggle-ema')?.classList.toggle('active', !!sel[`EMA ${{data.ema_span}}`]);
+      if ('MA 20 (月線)' in sel) document.getElementById('btn-toggle-ma20')?.classList.toggle('active', !!sel['MA 20 (月線)']);
+      if ('MA 60 (季線)' in sel) document.getElementById('btn-toggle-ma60')?.classList.toggle('active', !!sel['MA 60 (季線)']);
+    }});
+
     const lastIdx = dates.length - 1;
     document.getElementById('hud-date').innerText = dates[lastIdx];
     document.getElementById('hud-close').innerText = realCloses[lastIdx].toLocaleString();
     document.getElementById('hud-pattern').innerText = morphology[lastIdx];
+
+    // Layer Controls
+    function toggleLayer(seriesName, btnId) {{
+      chart.dispatchAction({{
+        type: 'legendToggleSelect',
+        name: seriesName
+      }});
+      const btn = document.getElementById(btnId);
+      if (btn) btn.classList.toggle('active');
+    }}
+
+    function toggleMarkPoints() {{
+      marksVisible = !marksVisible;
+      const btn = document.getElementById('btn-toggle-marks');
+      if (btn) btn.classList.toggle('active', marksVisible);
+      chart.setOption({{
+        series: [{{
+          name: '平滑平均K線 (SHA)',
+          markPoint: {{
+            data: marksVisible ? [...buyMarkers, ...sellMarkers] : []
+          }}
+        }}]
+      }});
+    }}
+
+    function toggleFocusMode() {{
+      focusMode = !focusMode;
+      const btn = document.getElementById('btn-focus-mode');
+      if (btn) btn.classList.toggle('active', focusMode);
+
+      if (focusMode) {{
+        chart.setOption({{
+          grid: [
+            {{ left: 55, right: 30, top: 35, height: '82%' }},
+            {{ left: 55, right: 30, top: '100%', height: '0%' }},
+            {{ left: 55, right: 30, top: '100%', height: '0%' }},
+            {{ left: 55, right: 30, top: '100%', height: '0%' }}
+          ],
+          xAxis: [
+            {{ gridIndex: 0, axisLabel: {{ show: true, color: '#94a3b8', fontSize: 11 }} }},
+            {{ gridIndex: 1, show: false }},
+            {{ gridIndex: 2, show: false }},
+            {{ gridIndex: 3, show: false }}
+          ],
+          yAxis: [
+            {{ gridIndex: 0 }},
+            {{ gridIndex: 1, show: false }},
+            {{ gridIndex: 2, show: false }},
+            {{ gridIndex: 3, show: false }}
+          ]
+        }});
+      }} else {{
+        chart.setOption({{
+          grid: [
+            {{ left: 55, right: 30, top: 32, height: '40%' }},
+            {{ left: 55, right: 30, top: '48%', height: '14%' }},
+            {{ left: 55, right: 30, top: '64%', height: '7%' }},
+            {{ left: 55, right: 30, top: '73%', height: '22%' }}
+          ],
+          xAxis: [
+            {{ gridIndex: 0, axisLabel: {{ show: false }} }},
+            {{ gridIndex: 1, show: true, axisLabel: {{ show: false }} }},
+            {{ gridIndex: 2, show: true, axisLabel: {{ show: false }} }},
+            {{ gridIndex: 3, show: true, axisLabel: {{ show: true, color: '#94a3b8', fontSize: 11 }} }}
+          ],
+          yAxis: [
+            {{ gridIndex: 0 }},
+            {{ gridIndex: 1, show: true }},
+            {{ gridIndex: 2, show: true }},
+            {{ gridIndex: 3, show: true }}
+          ]
+        }});
+      }}
+    }}
+
+    function setCleanMode() {{
+      if (marksVisible) toggleMarkPoints();
+      chart.setOption({{
+        legend: {{
+          selected: {{
+            '平滑平均K線 (SHA)': true,
+            '原始真實K線': false,
+            '真實收盤折線': false,
+            [`EMA ${{data.ema_span}}`]: false,
+            'MA 20 (月線)': false,
+            'MA 60 (季線)': false
+          }}
+        }}
+      }});
+      document.getElementById('btn-toggle-sha')?.classList.add('active');
+      document.getElementById('btn-toggle-ema')?.classList.remove('active');
+      document.getElementById('btn-toggle-raw')?.classList.remove('active');
+      document.getElementById('btn-toggle-close')?.classList.remove('active');
+      document.getElementById('btn-toggle-ma20')?.classList.remove('active');
+      document.getElementById('btn-toggle-ma60')?.classList.remove('active');
+    }}
+
+    function restoreAllPanes() {{
+      if (focusMode) toggleFocusMode();
+      chart.setOption({{
+        legend: {{
+          selected: {{
+            '平滑平均K線 (SHA)': true,
+            '原始真實K線': false,
+            '真實收盤折線': false,
+            [`EMA ${{data.ema_span}}`]: true,
+            'MA 20 (月線)': false,
+            'MA 60 (季線)': false
+          }}
+        }}
+      }});
+      document.getElementById('btn-toggle-sha')?.classList.add('active');
+      document.getElementById('btn-toggle-ema')?.classList.add('active');
+      document.getElementById('btn-toggle-raw')?.classList.remove('active');
+      document.getElementById('btn-toggle-close')?.classList.remove('active');
+      document.getElementById('btn-toggle-ma20')?.classList.remove('active');
+      document.getElementById('btn-toggle-ma60')?.classList.remove('active');
+      if (!marksVisible) toggleMarkPoints();
+    }}
 
     function zoomPreset(range) {{
       const btns = document.querySelectorAll('.toolbar .btn');
@@ -1072,7 +1320,7 @@ def generate_html_content(p):
       if (range === 'all') {{
         chart.dispatchAction({{ type: 'dataZoom', start: 0, end: 100 }});
       }} else if (range === 'covid') {{
-        focusDates('2020-07-06', '2020-12-31');
+        focusDates('2020-01-02', '2020-12-31');
       }} else if (range === 'bear2022') {{
         focusDates('2022-01-03', '2022-12-30');
       }} else if (range === 'ai2023') {{
